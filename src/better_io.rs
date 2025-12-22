@@ -1,0 +1,259 @@
+use crate::progress_widget::ProgressWidget;
+use crate::{BasicWatch, LOCALE, SimpleIoError, SimpleIoMap, SimpleIoResult};
+use num_format::ToFormattedString;
+use std::os::unix::fs::chown;
+use std::path::{Path, PathBuf};
+use tracing::trace;
+
+pub fn read_dir_better(root_raw: impl AsRef<Path>) -> SimpleIoResult<Vec<PathBuf>> {
+    let mut res = Vec::new();
+    let root = root_raw.as_ref();
+    for entry in root.read_dir().map_io_err(root)? {
+        res.push(entry.map_io_err(root)?.path());
+    }
+    Ok(res)
+}
+
+fn read_dir_with_type_better(
+    root_raw: impl AsRef<Path>,
+) -> SimpleIoResult<Vec<(PathBuf, FileType)>> {
+    let mut res = Vec::new();
+    let root = root_raw.as_ref();
+    for entry in root.read_dir().map_io_err(root)? {
+        let entry = entry.map_io_err(root)?;
+        let child_path = entry.path();
+
+        let std_type = entry.file_type().map_io_err(&child_path)?;
+        let filetype = if std_type.is_symlink() {
+            let meta = std::fs::metadata(&child_path).map_io_err(&child_path)?;
+            if meta.is_dir() {
+                FileType::Dir
+            } else {
+                FileType::File
+            }
+        } else if std_type.is_dir() {
+            FileType::Dir
+        } else {
+            FileType::File
+        };
+        res.push((child_path, filetype));
+    }
+    Ok(res)
+}
+
+//
+
+pub fn paths_exists_better(
+    paths: impl IntoIterator<Item = impl Into<PathBuf>>,
+) -> Vec<(PathBuf, ExistsResult)> {
+    let (res_ok, _res_err) =
+        easy_thread_pool_mapper::<_, _, (), _>(paths.into_iter().map(Into::into), |v, output| {
+            let exists = if v.exists() {
+                ExistsResult::Exists
+            } else {
+                ExistsResult::Missing
+            };
+            output.send(OutputNext::ResultOk((v, exists))).unwrap();
+        });
+    res_ok
+}
+
+pub fn read_dirs_better(
+    paths: impl IntoIterator<Item = impl Into<PathBuf>>,
+) -> (Vec<(PathBuf, Vec<PathBuf>)>, Vec<(PathBuf, SimpleIoError)>) {
+    easy_thread_pool_mapper(
+        paths.into_iter().map(Into::into),
+        |v, output| match read_dir_better(&v) {
+            Ok(children) => {
+                output.send(OutputNext::ResultOk((v, children))).unwrap();
+            }
+            Err(e) => {
+                output.send(OutputNext::ResultErr((v, e))).unwrap();
+            }
+        },
+    )
+}
+
+pub fn read_dirs_recursive_better(
+    paths: impl IntoIterator<Item = impl Into<PathBuf>>,
+) -> (Vec<PathBuf>, Vec<(PathBuf, SimpleIoError)>) {
+    easy_thread_pool_mapper(paths.into_iter().map(Into::into), move |v, output| {
+        let children = match read_dir_with_type_better(&v) {
+            Ok(v) => v,
+            Err(e) => {
+                output.send(OutputNext::ResultErr((v, e))).unwrap();
+                return;
+            }
+        };
+        for (child_path, child_type) in children {
+            match child_type {
+                FileType::Dir => {
+                    output.send(OutputNext::NewInput(child_path)).unwrap();
+                }
+                FileType::File => {
+                    output.send(OutputNext::ResultOk(child_path)).unwrap();
+                }
+            }
+        }
+    })
+}
+
+pub fn read_file_better(path: impl AsRef<Path>) -> Option<SimpleIoResult<Vec<u8>>> {
+    let path = path.as_ref();
+    match std::fs::read(path) {
+        Ok(content) => Some(Ok(content)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => Some(Err(e).map_io_err(path)),
+    }
+}
+
+pub fn read_files_better(
+    paths: impl IntoIterator<Item = impl Into<PathBuf>>,
+) -> (
+    Vec<(PathBuf, Vec<u8>)>,
+    Vec<(PathBuf, Option<SimpleIoError>)>,
+) {
+    easy_thread_pool_mapper(
+        paths.into_iter().map(Into::into),
+        |v, output| match read_file_better(&v) {
+            Some(Ok(data)) => output.send(OutputNext::ResultOk((v, data))).unwrap(),
+            Some(Err(e)) => output.send(OutputNext::ResultErr((v, Some(e)))).unwrap(),
+            None => output.send(OutputNext::ResultErr((v, None))).unwrap(),
+        },
+    )
+}
+
+pub fn fast_chown_recursive(
+    paths: impl IntoIterator<Item = impl Into<PathBuf>>,
+    user_id: Option<u32>,
+    group_id: Option<u32>,
+) -> (Vec<PathBuf>, Vec<(PathBuf, SimpleIoError)>) {
+    easy_thread_pool_mapper(paths.into_iter().map(Into::into), move |v, output| {
+        let children = match read_dir_with_type_better(&v) {
+            Ok(v) => v,
+            Err(e) => {
+                output.send(OutputNext::ResultErr((v, e))).unwrap();
+                return;
+            }
+        };
+        for (child_path, child_type) in children {
+            match child_type {
+                FileType::Dir => {
+                    output.send(OutputNext::NewInput(child_path)).unwrap();
+                }
+                FileType::File => {
+                    match chown(&child_path, user_id, group_id).map_io_err(&child_path) {
+                        Ok(_) => output.send(OutputNext::ResultOk(child_path)).unwrap(),
+                        Err(e) => output.send(OutputNext::ResultErr((child_path, e))).unwrap(),
+                    }
+                }
+            }
+        }
+    })
+}
+
+pub enum ExistsResult {
+    Exists,
+    Missing,
+    // IoError(String)
+}
+
+fn easy_thread_pool_mapper<Input, ResultOk, ResultErr, M>(
+    inputs: impl IntoIterator<Item = Input>,
+    map: M,
+) -> (Vec<ResultOk>, Vec<ResultErr>)
+where
+    Input: Send + 'static,
+    ResultOk: Send + 'static,
+    ResultErr: Send + 'static,
+    M: (Fn(Input, &std::sync::mpsc::Sender<OutputNext<Input, ResultOk, ResultErr>>))
+        + Clone
+        + Send
+        + 'static,
+{
+    let watch = BasicWatch::start();
+    let num_threads = std::thread::available_parallelism().unwrap();
+    assert_eq!(num_threads.get(), 32);
+
+    let (input_sender, input_receiver) = std::sync::mpmc::channel::<Option<Input>>();
+    let (output_sender, output_receiver) =
+        std::sync::mpsc::channel::<OutputNext<Input, ResultOk, ResultErr>>();
+
+    let mut handles = Vec::new();
+    for i in 0..num_threads.get() {
+        let input_receiver = input_receiver.clone();
+        let output_sender = output_sender.clone();
+        let map = map.clone();
+        handles.push(
+            std::thread::Builder::new()
+                .name(format!("xio{i}"))
+                .spawn(move || {
+                    while let Some(v) = input_receiver.recv().unwrap() {
+                        map(v, &output_sender);
+                        output_sender.send(OutputNext::InputComplete).unwrap();
+                    }
+                })
+                .unwrap(),
+        )
+    }
+
+    let mut total_input: usize = 0;
+    for input in inputs {
+        input_sender.send(Some(input)).unwrap();
+        total_input += 1;
+    }
+
+    let mut res_ok = Vec::new();
+    let mut res_err = Vec::new();
+    let mut total_complete = 0;
+    let mut progress = ProgressWidget::new();
+    while total_complete < total_input {
+        match output_receiver.recv().unwrap() {
+            OutputNext::NewInput(v) => {
+                total_input += 1;
+                input_sender.send(Some(v)).unwrap();
+            }
+            OutputNext::InputComplete => {
+                total_complete += 1;
+            }
+            OutputNext::ResultOk(r) => {
+                res_ok.push(r);
+            }
+            OutputNext::ResultErr(r) => {
+                res_err.push(r);
+            }
+        }
+        progress.log(total_complete, total_input, |m| trace!("{m}"))
+    }
+    trace!(
+        "Processed {} into {} ok and {} err in {watch}",
+        total_input.to_formatted_string(&LOCALE),
+        res_ok.len().to_formatted_string(&LOCALE),
+        res_err.len().to_formatted_string(&LOCALE),
+    );
+
+    for _ in 0..num_threads.into() {
+        input_sender.send(None).unwrap();
+    }
+    for handle in handles {
+        handle.join().unwrap();
+    }
+
+    (res_ok, res_err)
+}
+
+enum OutputNext<Input, ResultOk, ResultErr> {
+    NewInput(Input),
+    ResultOk(ResultOk),
+    ResultErr(ResultErr),
+    InputComplete,
+}
+
+#[derive(Debug)]
+enum FileType {
+    Dir,
+    File,
+}
+
+// pub fn recursive_dir_parallel_better(root_raw: impl AsRef<Path>) -> SimpleIoResult<Vec<PathBuf>> {}
+//
