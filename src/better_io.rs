@@ -1,6 +1,8 @@
-use crate::progress_widget::ProgressWidget;
+use crate::progress_widget::{DEFAULT_PROGRESS_SPLIT, ProgressWidget};
 use crate::{BasicWatch, LOCALE, SimpleIoError, SimpleIoMap, SimpleIoResult};
 use num_format::ToFormattedString;
+use serde::Deserialize;
+use serde::Serialize;
 use std::os::unix::fs::chown;
 use std::path::{Path, PathBuf};
 use tracing::trace;
@@ -16,7 +18,7 @@ pub fn read_dir_better(root_raw: impl AsRef<Path>) -> SimpleIoResult<Vec<PathBuf
 
 fn read_dir_with_type_better(
     root_raw: impl AsRef<Path>,
-) -> SimpleIoResult<Vec<(PathBuf, FileType)>> {
+) -> SimpleIoResult<Vec<ScanFileTypeWithPath>> {
     let mut res = Vec::new();
     let root = root_raw.as_ref();
     for entry in root.read_dir().map_io_err(root)? {
@@ -25,18 +27,17 @@ fn read_dir_with_type_better(
 
         let std_type = entry.file_type().map_io_err(&child_path)?;
         let filetype = if std_type.is_symlink() {
-            let meta = std::fs::metadata(&child_path).map_io_err(&child_path)?;
-            if meta.is_dir() {
-                FileType::Dir
-            } else {
-                FileType::File
+            let target = std::fs::read_link(&child_path).map_io_err(&child_path)?;
+            ScanFileTypeWithPath::Symlink {
+                path: child_path,
+                target,
             }
         } else if std_type.is_dir() {
-            FileType::Dir
+            ScanFileTypeWithPath::Dir { path: child_path }
         } else {
-            FileType::File
+            ScanFileTypeWithPath::File { path: child_path }
         };
-        res.push((child_path, filetype));
+        res.push(filetype);
     }
     Ok(res)
 }
@@ -76,7 +77,7 @@ pub fn read_dirs_better(
 
 pub fn read_dirs_recursive_better(
     paths: impl IntoIterator<Item = impl Into<PathBuf>>,
-) -> (Vec<PathBuf>, Vec<(PathBuf, SimpleIoError)>) {
+) -> (Vec<ScanFileTypeWithPath>, Vec<(PathBuf, SimpleIoError)>) {
     easy_thread_pool_mapper(paths.into_iter().map(Into::into), move |v, output| {
         let children = match read_dir_with_type_better(&v) {
             Ok(v) => v,
@@ -85,15 +86,15 @@ pub fn read_dirs_recursive_better(
                 return;
             }
         };
-        for (child_path, child_type) in children {
-            match child_type {
-                FileType::Dir => {
-                    output.send(OutputNext::NewInput(child_path)).unwrap();
+        for child_type in children {
+            match &child_type {
+                ScanFileTypeWithPath::Dir { path } => {
+                    output.send(OutputNext::NewInput(path.clone())).unwrap();
                 }
-                FileType::File => {
-                    output.send(OutputNext::ResultOk(child_path)).unwrap();
-                }
+                ScanFileTypeWithPath::File { .. } | ScanFileTypeWithPath::Symlink { .. } => {}
             }
+
+            output.send(OutputNext::ResultOk(child_type)).unwrap();
         }
     })
 }
@@ -136,15 +137,18 @@ pub fn fast_chown_recursive(
                 return;
             }
         };
-        for (child_path, child_type) in children {
+        for child_type in children {
             match child_type {
-                FileType::Dir => {
-                    output.send(OutputNext::NewInput(child_path)).unwrap();
+                ScanFileTypeWithPath::Symlink { .. } => {
+                    // todo: ignore symlinks?
                 }
-                FileType::File => {
-                    match chown(&child_path, user_id, group_id).map_io_err(&child_path) {
-                        Ok(_) => output.send(OutputNext::ResultOk(child_path)).unwrap(),
-                        Err(e) => output.send(OutputNext::ResultErr((child_path, e))).unwrap(),
+                ScanFileTypeWithPath::Dir { path } => {
+                    output.send(OutputNext::NewInput(path)).unwrap();
+                }
+                ScanFileTypeWithPath::File { path } => {
+                    match chown(&path, user_id, group_id).map_io_err(&path) {
+                        Ok(_) => output.send(OutputNext::ResultOk(path)).unwrap(),
+                        Err(e) => output.send(OutputNext::ResultErr((path, e))).unwrap(),
                     }
                 }
             }
@@ -206,7 +210,7 @@ where
     let mut res_ok = Vec::new();
     let mut res_err = Vec::new();
     let mut total_complete = 0;
-    let mut progress = ProgressWidget::new();
+    let mut progress = ProgressWidget::new(DEFAULT_PROGRESS_SPLIT);
     while total_complete < total_input {
         match output_receiver.recv().unwrap() {
             OutputNext::NewInput(v) => {
@@ -249,10 +253,36 @@ enum OutputNext<Input, ResultOk, ResultErr> {
     InputComplete,
 }
 
-#[derive(Debug)]
-enum FileType {
+#[derive(Debug, PartialOrd, Ord, PartialEq, Eq)]
+pub enum ScanFileTypeWithPath {
+    Dir { path: PathBuf },
+    File { path: PathBuf },
+    Symlink { path: PathBuf, target: PathBuf },
+}
+
+impl ScanFileTypeWithPath {
+    pub fn path(&self) -> &PathBuf {
+        match self {
+            Self::Dir { path } => path,
+            Self::File { path } => path,
+            Self::Symlink { path, .. } => path,
+        }
+    }
+
+    pub fn into_parts(self) -> (PathBuf, ScanFileType) {
+        match self {
+            Self::Dir { path } => (path, ScanFileType::Dir),
+            Self::File { path } => (path, ScanFileType::File),
+            Self::Symlink { path, target } => (path, ScanFileType::Symlink { target }),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum ScanFileType {
     Dir,
     File,
+    Symlink { target: PathBuf },
 }
 
 // pub fn recursive_dir_parallel_better(root_raw: impl AsRef<Path>) -> SimpleIoResult<Vec<PathBuf>> {}
