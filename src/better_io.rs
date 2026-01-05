@@ -4,7 +4,9 @@ use num_format::ToFormattedString;
 use serde::Deserialize;
 use serde::Serialize;
 use std::os::unix::fs::chown;
+use std::os::unix::prelude::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use tracing::trace;
 
 pub fn read_dir_better(root_raw: impl AsRef<Path>) -> SimpleIoResult<Vec<PathBuf>> {
@@ -95,6 +97,42 @@ pub fn read_dirs_recursive_better(
             }
 
             output.send(OutputNext::ResultOk(child_type)).unwrap();
+        }
+    })
+}
+
+pub fn read_dirs_recursive_stat_better(
+    paths: impl IntoIterator<Item = impl Into<PathBuf>>,
+) -> (
+    Vec<(ScanFileTypeWithPath, ScanStat)>,
+    Vec<(PathBuf, SimpleIoError)>,
+) {
+    easy_thread_pool_mapper(paths.into_iter().map(Into::into), move |v, output| {
+        let children = match read_dir_with_type_better(&v) {
+            Ok(v) => v,
+            Err(e) => {
+                output.send(OutputNext::ResultErr((v, e))).unwrap();
+                return;
+            }
+        };
+        for child_type in children {
+            match &child_type {
+                ScanFileTypeWithPath::Dir { path } => {
+                    output.send(OutputNext::NewInput(path.clone())).unwrap();
+                }
+                ScanFileTypeWithPath::File { .. } | ScanFileTypeWithPath::Symlink { .. } => {}
+            }
+
+            let scan = match ScanStat::new(&v) {
+                Ok(v) => v,
+                Err(e) => {
+                    output.send(OutputNext::ResultErr((v, e))).unwrap();
+                    return;
+                }
+            };
+            output
+                .send(OutputNext::ResultOk((child_type, scan)))
+                .unwrap();
         }
     })
 }
@@ -253,7 +291,7 @@ enum OutputNext<Input, ResultOk, ResultErr> {
     InputComplete,
 }
 
-#[derive(Debug, PartialOrd, Ord, PartialEq, Eq)]
+#[derive(Debug, PartialOrd, Ord, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScanFileTypeWithPath {
     Dir { path: PathBuf },
     File { path: PathBuf },
@@ -278,11 +316,35 @@ impl ScanFileTypeWithPath {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub enum ScanFileType {
     Dir,
     File,
     Symlink { target: PathBuf },
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord, Debug, Clone, Serialize, Deserialize)]
+pub struct ScanStat {
+    created: SystemTime,
+    modified: SystemTime,
+    size: u64,
+    user_id: u32,
+    group_id: u32,
+    hard_links: u64,
+}
+
+impl ScanStat {
+    fn new(path: &Path) -> SimpleIoResult<Self> {
+        let meta = path.metadata().map_io_err(&path)?;
+        Ok(Self {
+            created: meta.created().unwrap(),
+            modified: meta.modified().unwrap(),
+            size: meta.size(),
+            user_id: meta.uid(),
+            group_id: meta.gid(),
+            hard_links: meta.nlink(),
+        })
+    }
 }
 
 // pub fn recursive_dir_parallel_better(root_raw: impl AsRef<Path>) -> SimpleIoResult<Vec<PathBuf>> {}
