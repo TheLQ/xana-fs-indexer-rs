@@ -48,24 +48,29 @@ fn read_dir_with_type_better(
 
 pub fn paths_exists_better(
     paths: impl IntoIterator<Item = impl Into<PathBuf>>,
-) -> Vec<(PathBuf, ExistsResult)> {
-    let (res_ok, _res_err) =
-        easy_thread_pool_mapper::<_, _, (), _>(paths.into_iter().map(Into::into), |v, output| {
+    mut user_results: impl FnMut((PathBuf, ExistsResult)),
+) {
+    easy_thread_pool_mapper(
+        paths.into_iter().map(Into::into),
+        |result: Result<_, ()>| user_results(result.unwrap()),
+        |v, output| {
             let exists = if v.exists() {
                 ExistsResult::Exists
             } else {
                 ExistsResult::Missing
             };
             output.send(OutputNext::ResultOk((v, exists))).unwrap();
-        });
-    res_ok
+        },
+    )
 }
 
 pub fn read_dirs_better(
     paths: impl IntoIterator<Item = impl Into<PathBuf>>,
-) -> (Vec<(PathBuf, Vec<PathBuf>)>, Vec<(PathBuf, SimpleIoError)>) {
+    user_results: impl FnMut(Result<(PathBuf, Vec<PathBuf>), (PathBuf, SimpleIoError)>),
+) {
     easy_thread_pool_mapper(
         paths.into_iter().map(Into::into),
+        user_results,
         |v, output| match read_dir_better(&v) {
             Ok(children) => {
                 output.send(OutputNext::ResultOk((v, children))).unwrap();
@@ -79,62 +84,69 @@ pub fn read_dirs_better(
 
 pub fn read_dirs_recursive_better(
     paths: impl IntoIterator<Item = impl Into<PathBuf>>,
-) -> (Vec<ScanFileTypeWithPath>, Vec<(PathBuf, SimpleIoError)>) {
-    easy_thread_pool_mapper(paths.into_iter().map(Into::into), move |v, output| {
-        let children = match read_dir_with_type_better(&v) {
-            Ok(v) => v,
-            Err(e) => {
-                output.send(OutputNext::ResultErr((v, e))).unwrap();
-                return;
-            }
-        };
-        for child_type in children {
-            match &child_type {
-                ScanFileTypeWithPath::Dir { path } => {
-                    output.send(OutputNext::NewInput(path.clone())).unwrap();
-                }
-                ScanFileTypeWithPath::File { .. } | ScanFileTypeWithPath::Symlink { .. } => {}
-            }
-
-            output.send(OutputNext::ResultOk(child_type)).unwrap();
-        }
-    })
-}
-
-pub fn read_dirs_recursive_stat_better(
-    paths: impl IntoIterator<Item = impl Into<PathBuf>>,
-) -> (
-    Vec<(ScanFileTypeWithPath, ScanStat)>,
-    Vec<(PathBuf, SimpleIoError)>,
+    user_results: impl FnMut(Result<ScanFileTypeWithPath, (PathBuf, SimpleIoError)>),
 ) {
-    easy_thread_pool_mapper(paths.into_iter().map(Into::into), move |v, output| {
-        let children = match read_dir_with_type_better(&v) {
-            Ok(v) => v,
-            Err(e) => {
-                output.send(OutputNext::ResultErr((v, e))).unwrap();
-                return;
-            }
-        };
-        for child_type in children {
-            match &child_type {
-                ScanFileTypeWithPath::Dir { path } => {
-                    output.send(OutputNext::NewInput(path.clone())).unwrap();
-                }
-                ScanFileTypeWithPath::File { .. } | ScanFileTypeWithPath::Symlink { .. } => {}
-            }
-
-            let scan = match ScanStat::new(&v) {
+    easy_thread_pool_mapper(
+        paths.into_iter().map(Into::into),
+        user_results,
+        move |v, output| {
+            let children = match read_dir_with_type_better(&v) {
                 Ok(v) => v,
                 Err(e) => {
                     output.send(OutputNext::ResultErr((v, e))).unwrap();
                     return;
                 }
             };
-            output
-                .send(OutputNext::ResultOk((child_type, scan)))
-                .unwrap();
-        }
-    })
+            for child_type in children {
+                match &child_type {
+                    ScanFileTypeWithPath::Dir { path } => {
+                        output.send(OutputNext::NewInput(path.clone())).unwrap();
+                    }
+                    ScanFileTypeWithPath::File { .. } | ScanFileTypeWithPath::Symlink { .. } => {}
+                }
+
+                output.send(OutputNext::ResultOk(child_type)).unwrap();
+            }
+        },
+    )
+}
+
+pub fn read_dirs_recursive_stat_better(
+    paths: impl IntoIterator<Item = impl Into<PathBuf>>,
+    user_results: impl FnMut(Result<(ScanFileTypeWithPath, ScanStat), (PathBuf, SimpleIoError)>),
+) {
+    easy_thread_pool_mapper(
+        paths.into_iter().map(Into::into),
+        user_results,
+        move |v, output| {
+            let children = match read_dir_with_type_better(&v) {
+                Ok(v) => v,
+                Err(e) => {
+                    output.send(OutputNext::ResultErr((v, e))).unwrap();
+                    return;
+                }
+            };
+            for child_type in children {
+                match &child_type {
+                    ScanFileTypeWithPath::Dir { path } => {
+                        output.send(OutputNext::NewInput(path.clone())).unwrap();
+                    }
+                    ScanFileTypeWithPath::File { .. } | ScanFileTypeWithPath::Symlink { .. } => {}
+                }
+
+                let scan = match ScanStat::new(&v) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        output.send(OutputNext::ResultErr((v, e))).unwrap();
+                        return;
+                    }
+                };
+                output
+                    .send(OutputNext::ResultOk((child_type, scan)))
+                    .unwrap();
+            }
+        },
+    )
 }
 
 pub fn read_file_better(path: impl AsRef<Path>) -> Option<SimpleIoResult<Vec<u8>>> {
@@ -148,12 +160,11 @@ pub fn read_file_better(path: impl AsRef<Path>) -> Option<SimpleIoResult<Vec<u8>
 
 pub fn read_files_better(
     paths: impl IntoIterator<Item = impl Into<PathBuf>>,
-) -> (
-    Vec<(PathBuf, Vec<u8>)>,
-    Vec<(PathBuf, Option<SimpleIoError>)>,
+    user_results: impl FnMut(Result<(PathBuf, Vec<u8>), (PathBuf, Option<SimpleIoError>)>),
 ) {
     easy_thread_pool_mapper(
         paths.into_iter().map(Into::into),
+        user_results,
         |v, output| match read_file_better(&v) {
             Some(Ok(data)) => output.send(OutputNext::ResultOk((v, data))).unwrap(),
             Some(Err(e)) => output.send(OutputNext::ResultErr((v, Some(e)))).unwrap(),
@@ -166,32 +177,37 @@ pub fn fast_chown_recursive(
     paths: impl IntoIterator<Item = impl Into<PathBuf>>,
     user_id: Option<u32>,
     group_id: Option<u32>,
-) -> (Vec<PathBuf>, Vec<(PathBuf, SimpleIoError)>) {
-    easy_thread_pool_mapper(paths.into_iter().map(Into::into), move |v, output| {
-        let children = match read_dir_with_type_better(&v) {
-            Ok(v) => v,
-            Err(e) => {
-                output.send(OutputNext::ResultErr((v, e))).unwrap();
-                return;
-            }
-        };
-        for child_type in children {
-            match child_type {
-                ScanFileTypeWithPath::Symlink { .. } => {
-                    // todo: ignore symlinks?
+    user_results: impl FnMut(Result<PathBuf, (PathBuf, SimpleIoError)>),
+) {
+    easy_thread_pool_mapper(
+        paths.into_iter().map(Into::into),
+        user_results,
+        move |v, output| {
+            let children = match read_dir_with_type_better(&v) {
+                Ok(v) => v,
+                Err(e) => {
+                    output.send(OutputNext::ResultErr((v, e))).unwrap();
+                    return;
                 }
-                ScanFileTypeWithPath::Dir { path } => {
-                    output.send(OutputNext::NewInput(path)).unwrap();
-                }
-                ScanFileTypeWithPath::File { path } => {
-                    match chown(&path, user_id, group_id).map_io_err(&path) {
-                        Ok(_) => output.send(OutputNext::ResultOk(path)).unwrap(),
-                        Err(e) => output.send(OutputNext::ResultErr((path, e))).unwrap(),
+            };
+            for child_type in children {
+                match child_type {
+                    ScanFileTypeWithPath::Symlink { .. } => {
+                        // todo: ignore symlinks?
+                    }
+                    ScanFileTypeWithPath::Dir { path } => {
+                        output.send(OutputNext::NewInput(path)).unwrap();
+                    }
+                    ScanFileTypeWithPath::File { path } => {
+                        match chown(&path, user_id, group_id).map_io_err(&path) {
+                            Ok(_) => output.send(OutputNext::ResultOk(path)).unwrap(),
+                            Err(e) => output.send(OutputNext::ResultErr((path, e))).unwrap(),
+                        }
                     }
                 }
             }
-        }
-    })
+        },
+    )
 }
 
 pub enum ExistsResult {
@@ -202,9 +218,9 @@ pub enum ExistsResult {
 
 fn easy_thread_pool_mapper<Input, ResultOk, ResultErr, M>(
     inputs: impl IntoIterator<Item = Input>,
+    mut user_results: impl FnMut(Result<ResultOk, ResultErr>),
     map: M,
-) -> (Vec<ResultOk>, Vec<ResultErr>)
-where
+) where
     Input: Send + 'static,
     ResultOk: Send + 'static,
     ResultErr: Send + 'static,
@@ -245,8 +261,8 @@ where
         total_input += 1;
     }
 
-    let mut res_ok = Vec::new();
-    let mut res_err = Vec::new();
+    let mut res_ok_total = 0;
+    let mut res_err_total = 0;
     let mut total_complete = 0;
     let mut progress = ProgressWidget::new(DEFAULT_PROGRESS_SPLIT);
     while total_complete < total_input {
@@ -259,10 +275,12 @@ where
                 total_complete += 1;
             }
             OutputNext::ResultOk(r) => {
-                res_ok.push(r);
+                res_ok_total += 1;
+                user_results(Ok(r))
             }
             OutputNext::ResultErr(r) => {
-                res_err.push(r);
+                res_err_total += 1;
+                user_results(Err(r))
             }
         }
         progress.log(total_complete, total_input, |m| trace!("{m}"))
@@ -270,8 +288,8 @@ where
     trace!(
         "Processed {} into {} ok and {} err in {watch}",
         total_input.to_formatted_string(&LOCALE),
-        res_ok.len().to_formatted_string(&LOCALE),
-        res_err.len().to_formatted_string(&LOCALE),
+        res_ok_total.to_formatted_string(&LOCALE),
+        res_err_total.to_formatted_string(&LOCALE),
     );
 
     for _ in 0..num_threads.into() {
@@ -280,8 +298,6 @@ where
     for handle in handles {
         handle.join().unwrap();
     }
-
-    (res_ok, res_err)
 }
 
 enum OutputNext<Input, ResultOk, ResultErr> {
