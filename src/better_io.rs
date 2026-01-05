@@ -111,9 +111,11 @@ pub fn read_dirs_recursive_better(
     )
 }
 
+pub type RecursiveStatResult = (ScanFileTypeWithPath, ScanStat);
+
 pub fn read_dirs_recursive_stat_better(
     paths: impl IntoIterator<Item = impl Into<PathBuf>>,
-    user_results: impl FnMut(Result<(ScanFileTypeWithPath, ScanStat), (PathBuf, SimpleIoError)>),
+    user_results: impl FnMut(Result<RecursiveStatResult, (PathBuf, SimpleIoError)>),
 ) {
     easy_thread_pool_mapper(
         paths.into_iter().map(Into::into),
@@ -360,6 +362,17 @@ impl ScanStat {
             group_id: meta.gid(),
             hard_links: meta.nlink(),
         })
+    }
+
+    pub fn dummy_value() -> Self {
+        Self {
+            created: SystemTime::UNIX_EPOCH,
+            modified: SystemTime::UNIX_EPOCH,
+            size: u64::MAX - 10,
+            user_id: u32::MAX - 10,
+            group_id: u32::MAX - 10,
+            hard_links: u64::MAX - 10,
+        }
     }
 }
 
