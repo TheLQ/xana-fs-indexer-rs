@@ -6,7 +6,7 @@ use serde::Serialize;
 use std::os::unix::fs::chown;
 use std::os::unix::prelude::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::trace;
 
 pub fn read_dir_better(root_raw: impl AsRef<Path>) -> SimpleIoResult<Vec<PathBuf>> {
@@ -343,8 +343,8 @@ pub enum ScanFileType {
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Debug, Clone, Serialize, Deserialize)]
 pub struct ScanStat {
-    created: SystemTime,
-    modified: SystemTime,
+    created: u128,
+    modified: u128,
     size: u64,
     user_id: u32,
     group_id: u32,
@@ -354,9 +354,13 @@ pub struct ScanStat {
 impl ScanStat {
     fn new(path: &Path) -> SimpleIoResult<Self> {
         let meta = path.metadata().map_io_err(&path)?;
+
+        let map_time =
+            |v: Result<SystemTime, _>| v.unwrap().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+
         Ok(Self {
-            created: meta.created().unwrap(),
-            modified: meta.modified().unwrap(),
+            created: map_time(meta.created()),
+            modified: map_time(meta.modified()),
             size: meta.size(),
             user_id: meta.uid(),
             group_id: meta.gid(),
@@ -366,8 +370,8 @@ impl ScanStat {
 
     pub fn dummy_value() -> Self {
         Self {
-            created: SystemTime::UNIX_EPOCH,
-            modified: SystemTime::UNIX_EPOCH,
+            created: u128::MAX - 10,
+            modified: u128::MAX - 10,
             size: u64::MAX - 10,
             user_id: u32::MAX - 10,
             group_id: u32::MAX - 10,
