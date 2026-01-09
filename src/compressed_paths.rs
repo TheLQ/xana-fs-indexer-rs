@@ -1,5 +1,5 @@
-use crate::err::StorDieselErrorKind;
-use crate::{ScanFileTypeWithPath, ScanStat, StorDieselResult, StorIdType};
+use crate::err::{IndexerErrorKind, IndexerResult};
+use crate::{ScanFileType, ScanFileTypeWithPath, ScanStat};
 use indexmap::IndexSet;
 use itertools::Itertools;
 use rayon::prelude::ParallelSliceMut;
@@ -66,11 +66,11 @@ impl CompressedPaths {
         children_node_ids
     }
 
-    pub fn from_scan(scans: Vec<(ScanFileTypeWithPath, ScanStat)>) -> StorDieselResult<Self> {
+    pub fn from_scan(scans: Vec<(ScanFileTypeWithPath, ScanStat)>) -> IndexerResult<Self> {
         Self::from_build(Self::from_scan_builder(scans))
     }
 
-    fn from_build(builder: CompressedPathBuilder) -> StorDieselResult<Self> {
+    fn from_build(builder: CompressedPathBuilder) -> IndexerResult<Self> {
         let nodes_res = (0..builder.nodes.len())
             .into_par_iter()
             .map(|i| CompNode::from_builder(&builder, NodeId::new_usize(i)))
@@ -383,7 +383,7 @@ impl CompNode {
         compressed_builder: &CompressedPathBuilder,
         node_id: NodeId,
         // debug_context: &mut PathBuf,
-    ) -> StorDieselResult<Self> {
+    ) -> IndexerResult<Self> {
         let CompNodeBuilder {
             parent,
             name_comp_id,
@@ -436,7 +436,7 @@ impl CompNode {
                 let cur_path: PathBuf = compressed_builder.pathbuf_from_node_id(node_id);
                 let new_path_raw = cur_path.join(delayed_symlink);
                 let new_path = new_path_raw.normalize_lexically().map_err(|_marker_e| {
-                    StorDieselErrorKind::SymlinkResolveFailed.build_message(new_path_raw.display())
+                    IndexerErrorKind::SymlinkResolveFailed.build_message(new_path_raw.display())
                 })?;
                 if let Some(target_node_id) = compressed_builder.path_to_node_id(&new_path) {
                     symlink_type = Some(CompNodeType::Symlink { target_node_id })
@@ -496,7 +496,7 @@ impl CompNode {
             None => {
                 let path = compressed_builder.pathbuf_from_node_id(node_id);
                 warn!("post-filling stat for {}", path.display());
-                ScanStat::new(&path).xana_err(StorDieselErrorKind::_TODO)?
+                ScanStat::new(&path).xana_err(IndexerErrorKind::PostStatFailed)?
             }
         };
 
@@ -615,12 +615,13 @@ pub struct IterFileEntry<'c> {
 #[cfg(test)]
 mod test {
     use super::{CompressedPathBuilder, CompressedPaths};
-    use crate::{NodeId, StorIdType};
-    use aelita_commons::log_init;
     use std::ffi::OsStr;
     use std::path::PathBuf;
     use xana_commons_rs::tracing_re::info;
-    use xana_commons_rs::{PrettyUnwrap, ScanFileTypeWithPath, ScanStat};
+    use xana_commons_rs::{PrettyUnwrap, StorIdType};
+    use crate::id_types::NodeId;
+    use crate::log::log_init;
+    use crate::{ScanFileTypeWithPath, ScanStat};
 
     #[test]
     fn basic() {

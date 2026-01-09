@@ -10,3 +10,4 @@ rayon = "1.11"
 itertools = "0.14"
 indexmap = "2.13"
 chrono = "0.4"
+strum = { version = "0.27" , features = ["derive"]}
