@@ -3,12 +3,12 @@ use serde::Serialize;
 use std::os::unix::fs::chown;
 use std::os::unix::prelude::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use chrono::{DateTime, NaiveDateTime};
 use xana_commons_rs::{BasicWatch, ProgressWidget, SimpleIoError, SimpleIoMap, SimpleIoResult, LOCALE};
 use xana_commons_rs::num_format_re::ToFormattedString;
-use xana_commons_rs::tracing_re::{info, trace};
+use xana_commons_rs::tracing_re::{trace};
 
 
 // 10 - first, seemed fast
@@ -273,7 +273,7 @@ fn easy_thread_pool_mapper<Input, ResultOk, ResultErr, M>(
     let mut res_ok_total = 0;
     let mut res_err_total = 0;
     let mut total_complete = 0;
-    let mut progress = ProgressWidget::new(DEFAULT_PROGRESS_SPLIT);
+    let mut progress = ProgressWidget::new(DEFAULT_PROGRESS_SPLIT.load(Ordering::Relaxed));
     while total_complete < total_input {
         match output_receiver.recv().unwrap() {
             OutputNext::NewInput(v) => {

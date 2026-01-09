@@ -1,5 +1,5 @@
 use crate::err::StorDieselErrorKind;
-use crate::{ModelLocalTreeId, StorDieselResult, StorIdType};
+use crate::{ScanFileTypeWithPath, ScanStat, StorDieselResult, StorIdType};
 use indexmap::IndexSet;
 use itertools::Itertools;
 use rayon::prelude::ParallelSliceMut;
@@ -9,9 +9,8 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::prelude::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use xana_commons_rs::tracing_re::{info, trace, warn};
-use xana_commons_rs::{
-    CrashErrKind, ProgressWidget, ResultXanaMap, ScanFileType, ScanFileTypeWithPath, ScanStat,
-};
+use xana_commons_rs::{CrashErrKind, ProgressWidget, ResultXanaMap, StorIdType};
+use crate::id_types::NodeId;
 
 /// Store file tree as a... tree.
 /// Because Vec<PathBuf> is very inefficient at 10,000,000s of files
@@ -56,11 +55,11 @@ impl CompressedPaths {
         self.nodes.as_slice()
     }
 
-    pub fn node_id(&self, node_id: ModelLocalTreeId) -> &CompNode {
+    pub fn node_id(&self, node_id: NodeId) -> &CompNode {
         &self.nodes[node_id.inner_usize()]
     }
 
-    pub fn node_children_unwrap(&self, node_id: ModelLocalTreeId) -> &Vec<ModelLocalTreeId> {
+    pub fn node_children_unwrap(&self, node_id: NodeId) -> &Vec<NodeId> {
         let CompNodeType::Dir { children_node_ids } = &self.node_id(node_id).node_type else {
             panic!("not a dir at node {node_id}")
         };
@@ -74,13 +73,13 @@ impl CompressedPaths {
     fn from_build(builder: CompressedPathBuilder) -> StorDieselResult<Self> {
         let nodes_res = (0..builder.nodes.len())
             .into_par_iter()
-            .map(|i| CompNode::from_builder(&builder, ModelLocalTreeId::new_usize(i)))
+            .map(|i| CompNode::from_builder(&builder, NodeId::new_usize(i)))
             .collect::<Vec<_>>();
         let nodes = nodes_res.into_iter().try_collect()?;
 
         // let nodes = (0..builder.nodes.len())
         //     .into_iter()
-        //     .map(|i| CompNode::from_builder(&builder, ModelLocalTreeId::new_usize(i)))
+        //     .map(|i| CompNode::from_builder(&builder, NodeId::new_usize(i)))
         //     .try_collect()?;
         Ok(Self {
             parts: builder
@@ -97,7 +96,7 @@ impl CompressedPaths {
     }
 
     // todo generic between builder and main
-    pub fn path_vec_from_node_id(&self, node_id: ModelLocalTreeId) -> Vec<&[u8]> {
+    pub fn path_vec_from_node_id(&self, node_id: NodeId) -> Vec<&[u8]> {
         let mut path_rev = Vec::new();
         let mut next_id = node_id;
         loop {
@@ -139,18 +138,18 @@ impl CompressedPathBuilder {
             parts: IndexSet::new(),
             nodes: vec![CompNodeBuilder::new_comp_id(
                 usize::MAX - 100,
-                ModelLocalTreeId::new(0),
+                NodeId::new(0),
             )],
             cache: Vec::new(),
             fast_path: PathBuf::from("/"),
         }
     }
 
-    fn node_id(&self, node_id: ModelLocalTreeId) -> &CompNodeBuilder {
+    fn node_id(&self, node_id: NodeId) -> &CompNodeBuilder {
         self.nodes.get(node_id.inner_usize()).unwrap()
     }
 
-    fn node_id_mut(&mut self, node_id: ModelLocalTreeId) -> &mut CompNodeBuilder {
+    fn node_id_mut(&mut self, node_id: NodeId) -> &mut CompNodeBuilder {
         self.nodes.get_mut(node_id.inner_usize()).unwrap()
     }
 
@@ -200,10 +199,10 @@ impl CompressedPathBuilder {
                 last_index = last_cache.child_id;
             } else {
                 // empty, reset
-                last_index = ModelLocalTreeId::new(0);
+                last_index = NodeId::new(0);
             }
         } else {
-            last_index = ModelLocalTreeId::new(0);
+            last_index = NodeId::new(0);
         }
 
         let remain_path = {
@@ -238,7 +237,7 @@ impl CompressedPathBuilder {
             if let Some(node_id) = self.find_node_children(last_index, comp_index) {
                 last_index = node_id;
             } else {
-                let next_index = ModelLocalTreeId::new_usize(self.nodes.len());
+                let next_index = NodeId::new_usize(self.nodes.len());
                 let prev_node = self.node_id_mut(last_index);
                 prev_node.children_indexes.push(next_index);
                 prev_node.children_comp_ids.push(comp_index);
@@ -272,9 +271,9 @@ impl CompressedPathBuilder {
 
     fn find_node_children(
         &self,
-        node_id: ModelLocalTreeId,
+        node_id: NodeId,
         needle_comp_id: usize,
-    ) -> Option<ModelLocalTreeId> {
+    ) -> Option<NodeId> {
         let node = &self.nodes[node_id.inner_usize()];
         // [slice::contains] for usize is niche optimized
         if node.children_comp_ids.contains(&needle_comp_id) {
@@ -291,7 +290,7 @@ impl CompressedPathBuilder {
     }
 
     // todo generic between builder and main
-    fn path_vec_from_node_id(&self, node_id: ModelLocalTreeId) -> Vec<&OsString> {
+    fn path_vec_from_node_id(&self, node_id: NodeId) -> Vec<&OsString> {
         let mut path_rev = Vec::new();
         let mut next_id = node_id;
         while next_id.inner_id() != 0 {
@@ -306,17 +305,17 @@ impl CompressedPathBuilder {
         path_rev
     }
 
-    fn pathbuf_from_node_id(&self, node_id: ModelLocalTreeId) -> PathBuf {
+    fn pathbuf_from_node_id(&self, node_id: NodeId) -> PathBuf {
         let res = PathBuf::from("/");
         res.join(PathBuf::from_iter(
             self.path_vec_from_node_id(node_id).into_iter(),
         ))
     }
 
-    fn path_to_node_id(&self, path: &Path) -> Option<ModelLocalTreeId> {
+    fn path_to_node_id(&self, path: &Path) -> Option<NodeId> {
         let mut comps = path.components();
         assert_eq!(comps.next(), Some(Component::RootDir));
-        let mut next_id = ModelLocalTreeId::new(0);
+        let mut next_id = NodeId::new(0);
         for comp in comps {
             let Component::Normal(comp) = comp else {
                 return None;
@@ -334,10 +333,10 @@ impl CompressedPathBuilder {
 }
 
 struct CompNodeBuilder {
-    parent: ModelLocalTreeId,
+    parent: NodeId,
     name_comp_id: usize,
     node_type: Option<CompNodeType>,
-    children_indexes: Vec<ModelLocalTreeId>,
+    children_indexes: Vec<NodeId>,
     children_comp_ids: Vec<usize>,
     delayed_symlink: Option<PathBuf>,
     stat: Option<ScanStat>,
@@ -345,7 +344,7 @@ struct CompNodeBuilder {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CompNode {
-    parent: ModelLocalTreeId,
+    parent: NodeId,
     name_comp_id: usize,
     node_type: CompNodeType,
     stat: ScanStat,
@@ -354,11 +353,11 @@ pub struct CompNode {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum CompNodeType {
     Dir {
-        children_node_ids: Vec<ModelLocalTreeId>,
+        children_node_ids: Vec<NodeId>,
     },
     File,
     Symlink {
-        target_node_id: ModelLocalTreeId,
+        target_node_id: NodeId,
     },
     BrokenSymlink {
         raw: Vec<u8>,
@@ -366,7 +365,7 @@ pub enum CompNodeType {
 }
 
 impl CompNodeBuilder {
-    fn new_comp_id(name_comp_id: usize, parent: ModelLocalTreeId) -> Self {
+    fn new_comp_id(name_comp_id: usize, parent: NodeId) -> Self {
         Self {
             parent,
             name_comp_id,
@@ -382,7 +381,7 @@ impl CompNodeBuilder {
 impl CompNode {
     fn from_builder(
         compressed_builder: &CompressedPathBuilder,
-        node_id: ModelLocalTreeId,
+        node_id: NodeId,
         // debug_context: &mut PathBuf,
     ) -> StorDieselResult<Self> {
         let CompNodeBuilder {
@@ -402,7 +401,7 @@ impl CompNode {
                 let mut comps = delayed_symlink.components();
                 assert_eq!(comps.next(), Some(Component::RootDir));
 
-                let mut last_index = Some(ModelLocalTreeId::new(0));
+                let mut last_index = Some(NodeId::new(0));
                 while let Some(cur_last_index) = last_index {
                     let Some(comp) = comps.next() else {
                         break;
@@ -523,7 +522,7 @@ impl CompNode {
 }
 struct CachedLookup {
     component: OsString,
-    child_id: ModelLocalTreeId,
+    child_id: NodeId,
 }
 
 pub struct CompressedIter<'c> {
@@ -536,7 +535,7 @@ impl<'c> CompressedIter<'c> {
         Self {
             backend,
             cursor_stack: vec![IterStack {
-                node_id: ModelLocalTreeId::new(0),
+                node_id: NodeId::new(0),
                 next_child: 0,
             }],
         }
@@ -598,14 +597,14 @@ impl<'c> Iterator for CompressedIter<'c> {
 
 #[derive(Clone)]
 pub struct IterStack {
-    pub node_id: ModelLocalTreeId,
+    pub node_id: NodeId,
     pub next_child: usize,
 }
 
 #[derive(PartialEq, Debug)]
 pub struct IterEntry {
-    pub parent_id: ModelLocalTreeId,
-    pub node_id: ModelLocalTreeId,
+    pub parent_id: NodeId,
+    pub node_id: NodeId,
 }
 
 pub struct IterFileEntry<'c> {
@@ -616,7 +615,7 @@ pub struct IterFileEntry<'c> {
 #[cfg(test)]
 mod test {
     use super::{CompressedPathBuilder, CompressedPaths};
-    use crate::{ModelLocalTreeId, StorIdType};
+    use crate::{NodeId, StorIdType};
     use aelita_commons::log_init;
     use std::ffi::OsStr;
     use std::path::PathBuf;
@@ -648,7 +647,7 @@ mod test {
         for i in 0..compressed.nodes.len() {}
 
         assert_eq!(
-            compressed.path_vec_from_node_id(ModelLocalTreeId::new(3)),
+            compressed.path_vec_from_node_id(NodeId::new(3)),
             vec![
                 OsStr::new("head"),
                 OsStr::new("content"),
