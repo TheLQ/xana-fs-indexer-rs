@@ -5,7 +5,7 @@ use std::os::unix::prelude::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use chrono::{DateTime, NaiveDateTime};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use xana_commons_rs::{BasicWatch, ProgressWidget, SimpleIoError, SimpleIoMap, SimpleIoResult, LOCALE};
 use xana_commons_rs::num_format_re::ToFormattedString;
 use xana_commons_rs::tracing_re::{trace};
@@ -350,8 +350,8 @@ pub enum ScanFileType {
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Debug, Clone, Serialize, Deserialize)]
 pub struct ScanStat {
-    pub created: u128,
-    pub modified: u128,
+    pub created: NaiveDateTime,
+    pub modified: NaiveDateTime,
     pub size: u64,
     pub user_id: u32,
     pub group_id: u32,
@@ -362,8 +362,8 @@ impl ScanStat {
     pub fn new(path: &Path) -> SimpleIoResult<Self> {
         let meta = path.metadata().map_io_err(&path)?;
         Ok(Self {
-            created: stat_time_u128_from_system(meta.created().unwrap()),
-            modified: stat_time_u128_from_system(meta.modified().unwrap()),
+            created: DateTime::<Utc>::from(meta.created().unwrap()).naive_utc(),
+            modified: DateTime::<Utc>::from(meta.modified().unwrap()).naive_utc(),
             size: meta.size(),
             user_id: meta.uid(),
             group_id: meta.gid(),
@@ -373,8 +373,8 @@ impl ScanStat {
 
     pub fn dummy_value() -> Self {
         Self {
-            created: u128::MAX - 10,
-            modified: u128::MAX - 10,
+            created: DateTime::from_timestamp_secs(0).unwrap().naive_utc(),
+            modified: DateTime::from_timestamp_secs(0).unwrap().naive_utc(),
             size: u64::MAX - 10,
             user_id: u32::MAX - 10,
             group_id: u32::MAX - 10,
@@ -383,15 +383,15 @@ impl ScanStat {
     }
 }
 
-pub fn stat_time_u128_from_system(input: SystemTime) -> u128 {
-    input.duration_since(UNIX_EPOCH).unwrap().as_nanos()
+pub fn stat_time_micros_from_system(input: SystemTime) -> i64 {
+    i64::try_from(input.duration_since(UNIX_EPOCH).unwrap().as_micros()).unwrap()
 }
 
-pub fn stat_time_u128_from_chrono(input: NaiveDateTime) -> u128 {
-    u128::try_from(input.and_utc().timestamp_nanos_opt().unwrap()).unwrap()
+pub fn stat_time_micros_from_chrono(input: NaiveDateTime) -> i64 {
+    input.and_utc().timestamp_micros()
 }
 
-pub fn stat_time_chrono_from_128(input: u128) -> NaiveDateTime {
+pub fn stat_time_chrono_from_micros(input: i64) -> NaiveDateTime {
     let raw = i64::try_from(input).unwrap_or_else(|_| panic!("failed to parse input '{input}'"));
     DateTime::from_timestamp_nanos(raw).naive_utc()
 }
