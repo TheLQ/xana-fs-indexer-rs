@@ -4,3 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+xana-commons-rs = { path = "../xana-commons-rs/xana-commons-rs"}
+serde = { version = "1.0", features = ["derive"] }
+rayon = "1.11"
+itertools = "0.14"
+indexmap = "2.13"
