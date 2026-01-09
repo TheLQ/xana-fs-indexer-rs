@@ -1,12 +1,20 @@
-use crate::{BasicWatch, LOCALE, SimpleIoError, SimpleIoMap, SimpleIoResult};
 use serde::Deserialize;
 use serde::Serialize;
 use std::os::unix::fs::chown;
 use std::os::unix::prelude::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicUsize;
 use std::time::{SystemTime, UNIX_EPOCH};
-use xana_commons_rs::{SimpleIoMap, SimpleIoResult};
+use chrono::{DateTime, NaiveDateTime};
+use xana_commons_rs::{BasicWatch, ProgressWidget, SimpleIoError, SimpleIoMap, SimpleIoResult, LOCALE};
+use xana_commons_rs::num_format_re::ToFormattedString;
 use xana_commons_rs::tracing_re::{info, trace};
+
+
+// 10 - first, seemed fast
+// 20 - fast at 2k/second
+// 256 - just right for file scanning
+pub static DEFAULT_PROGRESS_SPLIT: AtomicUsize = AtomicUsize::new(4096 * 16);
 
 pub fn read_dir_better(root_raw: impl AsRef<Path>) -> SimpleIoResult<Vec<PathBuf>> {
     let mut res = Vec::new();
@@ -226,9 +234,9 @@ fn easy_thread_pool_mapper<Input, ResultOk, ResultErr, M>(
     ResultOk: Send + 'static,
     ResultErr: Send + 'static,
     M: (Fn(Input, &std::sync::mpsc::Sender<OutputNext<Input, ResultOk, ResultErr>>))
-        + Clone
-        + Send
-        + 'static,
+    + Clone
+    + Send
+    + 'static,
 {
     let watch = BasicWatch::start();
     let num_threads = std::thread::available_parallelism().unwrap();
@@ -342,24 +350,20 @@ pub enum ScanFileType {
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Debug, Clone, Serialize, Deserialize)]
 pub struct ScanStat {
-    created: u128,
-    modified: u128,
-    size: u64,
-    user_id: u32,
-    group_id: u32,
-    hard_links: u64,
+    pub created: u128,
+    pub modified: u128,
+    pub size: u64,
+    pub user_id: u32,
+    pub group_id: u32,
+    pub hard_links: u64,
 }
 
 impl ScanStat {
-    fn new(path: &Path) -> SimpleIoResult<Self> {
+    pub fn new(path: &Path) -> SimpleIoResult<Self> {
         let meta = path.metadata().map_io_err(&path)?;
-
-        let map_time =
-            |v: Result<SystemTime, _>| v.unwrap().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-
         Ok(Self {
-            created: map_time(meta.created()),
-            modified: map_time(meta.modified()),
+            created: stat_time_u128_from_system(meta.created().unwrap()),
+            modified: stat_time_u128_from_system(meta.modified().unwrap()),
             size: meta.size(),
             user_id: meta.uid(),
             group_id: meta.gid(),
@@ -377,6 +381,19 @@ impl ScanStat {
             hard_links: u64::MAX - 10,
         }
     }
+}
+
+pub fn stat_time_u128_from_system(input: SystemTime) -> u128 {
+    input.duration_since(UNIX_EPOCH).unwrap().as_nanos()
+}
+
+pub fn stat_time_u128_from_chrono(input: NaiveDateTime) -> u128 {
+    u128::try_from(input.and_utc().timestamp_nanos_opt().unwrap()).unwrap()
+}
+
+pub fn stat_time_chrono_from_128(input: u128) -> NaiveDateTime {
+    let raw = i64::try_from(input).unwrap_or_else(|_| panic!("failed to parse input '{input}'"));
+    DateTime::from_timestamp_nanos(raw).naive_utc()
 }
 
 // pub fn recursive_dir_parallel_better(root_raw: impl AsRef<Path>) -> SimpleIoResult<Vec<PathBuf>> {}

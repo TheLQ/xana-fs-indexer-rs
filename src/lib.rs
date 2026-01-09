@@ -1,3 +1,5 @@
+#![feature(mpmc_channel)]
+
 mod better_io;
 mod compressed_paths;
 mod id_types;
