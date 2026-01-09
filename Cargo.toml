@@ -9,5 +9,5 @@ serde = { version = "1.0", features = ["derive"] }
 rayon = "1.11"
 itertools = "0.14"
 indexmap = "2.13"
-chrono = "0.4"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 strum = { version = "0.27" , features = ["derive"]}

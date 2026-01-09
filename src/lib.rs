@@ -8,7 +8,9 @@ mod log;
 mod err;
 
 pub use better_io:: {
-    read_dirs_recursive_stat_better, read_dirs_better, ScanStat, ScanFileType, ScanFileTypeWithPath,
+     ScanStat, ScanFileType, ScanFileTypeWithPath,
+    stat_time_chrono_from_128,
+    stat_time_u128_from_chrono
 };
 pub use compressed_paths:: {
     CompressedPaths, IterEntry,
