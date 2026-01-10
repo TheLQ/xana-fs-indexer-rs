@@ -4,7 +4,6 @@ use std::os::unix::fs::chown;
 use std::os::unix::prelude::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use xana_commons_rs::{BasicWatch, ProgressWidget, SimpleIoError, SimpleIoMap, SimpleIoResult, LOCALE};
 use xana_commons_rs::num_format_re::ToFormattedString;
@@ -360,7 +359,7 @@ pub struct ScanStat {
 
 impl ScanStat {
     pub fn new(path: &Path) -> SimpleIoResult<Self> {
-        let meta = path.metadata().map_io_err(&path)?;
+        let meta = path.metadata().map_io_err(path)?;
         Ok(Self {
             created: DateTime::<Utc>::from(meta.created().unwrap()).naive_utc(),
             modified: DateTime::<Utc>::from(meta.modified().unwrap()).naive_utc(),
@@ -382,19 +381,3 @@ impl ScanStat {
         }
     }
 }
-
-pub fn stat_time_micros_from_system(input: SystemTime) -> i64 {
-    i64::try_from(input.duration_since(UNIX_EPOCH).unwrap().as_micros()).unwrap()
-}
-
-pub fn stat_time_micros_from_chrono(input: NaiveDateTime) -> i64 {
-    input.and_utc().timestamp_micros()
-}
-
-pub fn stat_time_chrono_from_micros(input: i64) -> NaiveDateTime {
-    let raw = i64::try_from(input).unwrap_or_else(|_| panic!("failed to parse input '{input}'"));
-    DateTime::from_timestamp_nanos(raw).naive_utc()
-}
-
-// pub fn recursive_dir_parallel_better(root_raw: impl AsRef<Path>) -> SimpleIoResult<Vec<PathBuf>> {}
-//

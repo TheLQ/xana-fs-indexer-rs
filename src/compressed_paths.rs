@@ -316,7 +316,7 @@ impl CompressedPathBuilder {
     fn pathbuf_from_node_id(&self, node_id: FsNodeId) -> PathBuf {
         let res = PathBuf::from("/");
         res.join(PathBuf::from_iter(
-            self.path_vec_from_node_id(node_id).into_iter(),
+            self.path_vec_from_node_id(node_id)
         ))
     }
 
@@ -328,12 +328,8 @@ impl CompressedPathBuilder {
             let Component::Normal(comp) = comp else {
                 return None;
             };
-            let Some(comp_id) = self.parts.get_index_of(comp) else {
-                return None;
-            };
-            let Some(child_id) = self.find_node_children(next_id, comp_id) else {
-                return None;
-            };
+            let comp_id = self.parts.get_index_of(comp)?;
+            let child_id = self.find_node_children(next_id, comp_id)?;
             next_id = child_id;
         }
         Some(next_id)
@@ -554,13 +550,10 @@ impl<'c> Iterator for CompressedIter<'c> {
     type Item = IterEntry;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let Some(IterStack {
+        let IterStack {
             node_id,
             next_child,
-        }) = self.cursor_stack.last().cloned()
-        else {
-            return None;
-        };
+        } = self.cursor_stack.last().cloned()?;
 
         let children_node_ids = self.backend.node_children_unwrap(node_id);
         if next_child >= children_node_ids.len() {
@@ -613,11 +606,6 @@ pub struct IterStack {
 pub struct IterEntry {
     pub parent_id: FsNodeId,
     pub node_id: FsNodeId,
-}
-
-pub struct IterFileEntry<'c> {
-    node: &'c CompNode,
-    parent_node: &'c CompNode,
 }
 
 #[cfg(test)]
