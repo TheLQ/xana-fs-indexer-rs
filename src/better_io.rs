@@ -4,6 +4,7 @@ use std::os::unix::fs::chown;
 use std::os::unix::prelude::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::SystemTime;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use xana_commons_rs::{BasicWatch, ProgressWidget, SimpleIoError, SimpleIoMap, SimpleIoResult, LOCALE};
 use xana_commons_rs::num_format_re::ToFormattedString;
@@ -360,9 +361,13 @@ pub struct ScanStat {
 impl ScanStat {
     pub fn new(path: &Path) -> SimpleIoResult<Self> {
         let meta = path.metadata().map_io_err(path)?;
+        let created = meta.created().map_io_err(path)?;
+        assert_ne!(created, SystemTime::UNIX_EPOCH);
+        let modified = meta.modified().map_io_err(path)?;
+        assert_ne!(modified, SystemTime::UNIX_EPOCH);
         Ok(Self {
-            created: DateTime::<Utc>::from(meta.created().unwrap()).naive_utc(),
-            modified: DateTime::<Utc>::from(meta.modified().unwrap()).naive_utc(),
+            created: DateTime::<Utc>::from(created).naive_utc(),
+            modified: DateTime::<Utc>::from(modified).naive_utc(),
             size: meta.size(),
             user_id: meta.uid(),
             group_id: meta.gid(),
