@@ -26,7 +26,7 @@ impl CompressedPaths {
         mut scans: Vec<(ScanFileTypeWithPath, ScanStat)>,
     ) -> CompressedPathBuilder {
         info!("starting sort");
-        scans.par_sort_by_cached_key(|v| v.0.path().clone());
+        scans.par_sort_by_cached_key(|(scan_type, _stat)| scan_type.path().to_path_buf());
 
         // warn!("Load complete. press enter to continue...");
         // let mut _in = String::new();

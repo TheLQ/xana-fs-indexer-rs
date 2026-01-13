@@ -316,7 +316,7 @@ enum OutputNext<Input, ResultOk, ResultErr> {
     InputComplete,
 }
 
-#[derive(Debug, PartialOrd, Ord, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScanFileTypeWithPath {
     Dir { path: PathBuf },
     File { path: PathBuf },
@@ -324,12 +324,12 @@ pub enum ScanFileTypeWithPath {
 }
 
 impl ScanFileTypeWithPath {
-    pub fn path(&self) -> &PathBuf {
+    pub fn path(&self) -> &Path {
         match self {
             Self::Dir { path } => path,
             Self::File { path } => path,
             Self::Symlink { path, .. } => path,
-        }
+        }.as_path()
     }
 
     pub fn into_parts(self) -> (PathBuf, ScanFileType) {
@@ -338,6 +338,18 @@ impl ScanFileTypeWithPath {
             Self::File { path } => (path, ScanFileType::File),
             Self::Symlink { path, target } => (path, ScanFileType::Symlink { target }),
         }
+    }
+}
+
+impl Ord for ScanFileTypeWithPath {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.path().cmp(other.path())
+    }
+}
+
+impl PartialOrd for ScanFileTypeWithPath {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
     }
 }
 
