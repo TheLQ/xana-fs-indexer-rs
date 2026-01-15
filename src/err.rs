@@ -14,7 +14,4 @@ crash_builder!(
     IndexerErrorKind,
     diesel_err,
     (extern SimpleIo, xana_commons_rs::SimpleIoError),
-
 );
-
-

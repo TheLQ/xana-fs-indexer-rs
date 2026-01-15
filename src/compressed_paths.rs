@@ -1,4 +1,5 @@
 use crate::err::{IndexerErrorKind, IndexerResult};
+use crate::id_types::{FsCompId, FsNodeId};
 use crate::{ScanFileType, ScanFileTypeWithPath, ScanStat};
 use indexmap::IndexSet;
 use itertools::Itertools;
@@ -10,7 +11,6 @@ use std::os::unix::prelude::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use xana_commons_rs::tracing_re::{info, trace, warn};
 use xana_commons_rs::{CrashErrKind, ProgressWidget, ResultXanaMap, StorIdType};
-use crate::id_types::{FsCompId, FsNodeId};
 
 /// Store file tree as a... tree.
 /// Because Vec<PathBuf> is very inefficient at 10,000,000s of files
@@ -249,8 +249,10 @@ impl CompressedPathBuilder {
                 let prev_node = self.node_id_mut(last_index);
                 prev_node.children_indexes.push(next_index);
                 prev_node.children_comp_ids.push(comp_index);
-                self.nodes
-                    .push(CompNodeBuilder::new_comp_id(FsCompId::new(comp_index.try_into().unwrap()), last_index));
+                self.nodes.push(CompNodeBuilder::new_comp_id(
+                    FsCompId::new(comp_index.try_into().unwrap()),
+                    last_index,
+                ));
                 last_index = next_index;
             };
 
@@ -277,11 +279,7 @@ impl CompressedPathBuilder {
         last.stat = Some(stat);
     }
 
-    fn find_node_children(
-        &self,
-        node_id: FsNodeId,
-        needle_comp_id: usize,
-    ) -> Option<FsNodeId> {
+    fn find_node_children(&self, node_id: FsNodeId, needle_comp_id: usize) -> Option<FsNodeId> {
         let node = &self.nodes[node_id.inner_usize()];
         // [slice::contains] for usize is niche optimized
         if node.children_comp_ids.contains(&needle_comp_id) {
@@ -315,9 +313,7 @@ impl CompressedPathBuilder {
 
     fn pathbuf_from_node_id(&self, node_id: FsNodeId) -> PathBuf {
         let res = PathBuf::from("/");
-        res.join(PathBuf::from_iter(
-            self.path_vec_from_node_id(node_id)
-        ))
+        res.join(PathBuf::from_iter(self.path_vec_from_node_id(node_id)))
     }
 
     fn path_to_node_id(&self, path: &Path) -> Option<FsNodeId> {
@@ -356,16 +352,10 @@ pub struct CompNode {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum CompNodeType {
-    Dir {
-        children_node_ids: Vec<FsNodeId>,
-    },
+    Dir { children_node_ids: Vec<FsNodeId> },
     File,
-    Symlink {
-        target_node_id: FsNodeId,
-    },
-    BrokenSymlink {
-        raw: Vec<u8>,
-    },
+    Symlink { target_node_id: FsNodeId },
+    BrokenSymlink { raw: Vec<u8> },
 }
 
 impl CompNodeBuilder {
@@ -611,13 +601,13 @@ pub struct IterEntry {
 #[cfg(test)]
 mod test {
     use super::{CompressedPathBuilder, CompressedPaths};
+    use crate::id_types::FsNodeId;
+    use crate::log::log_init;
+    use crate::{ScanFileTypeWithPath, ScanStat};
     use std::ffi::OsStr;
     use std::path::PathBuf;
     use xana_commons_rs::tracing_re::info;
     use xana_commons_rs::{PrettyUnwrap, StorIdType};
-    use crate::id_types::FsNodeId;
-    use crate::log::log_init;
-    use crate::{ScanFileTypeWithPath, ScanStat};
 
     #[test]
     fn basic() {

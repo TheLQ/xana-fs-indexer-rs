@@ -1,3 +1,4 @@
+use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::Deserialize;
 use serde::Serialize;
 use std::os::unix::fs::chown;
@@ -5,11 +6,11 @@ use std::os::unix::prelude::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
-use chrono::{DateTime, NaiveDateTime, Utc};
-use xana_commons_rs::{BasicWatch, ProgressWidget, SimpleIoError, SimpleIoMap, SimpleIoResult, LOCALE};
 use xana_commons_rs::num_format_re::ToFormattedString;
-use xana_commons_rs::tracing_re::{trace};
-
+use xana_commons_rs::tracing_re::trace;
+use xana_commons_rs::{
+    BasicWatch, LOCALE, ProgressWidget, SimpleIoError, SimpleIoMap, SimpleIoResult,
+};
 
 // 10 - first, seemed fast
 // 20 - fast at 2k/second
@@ -234,9 +235,9 @@ fn easy_thread_pool_mapper<Input, ResultOk, ResultErr, M>(
     ResultOk: Send + 'static,
     ResultErr: Send + 'static,
     M: (Fn(Input, &std::sync::mpsc::Sender<OutputNext<Input, ResultOk, ResultErr>>))
-    + Clone
-    + Send
-    + 'static,
+        + Clone
+        + Send
+        + 'static,
 {
     let watch = BasicWatch::start();
     let num_threads = std::thread::available_parallelism().unwrap();
@@ -329,7 +330,8 @@ impl ScanFileTypeWithPath {
             Self::Dir { path } => path,
             Self::File { path } => path,
             Self::Symlink { path, .. } => path,
-        }.as_path()
+        }
+        .as_path()
     }
 
     pub fn into_parts(self) -> (PathBuf, ScanFileType) {
