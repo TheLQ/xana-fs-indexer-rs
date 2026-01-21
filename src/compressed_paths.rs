@@ -70,14 +70,17 @@ impl CompressedPaths {
         children_node_ids
     }
 
-    pub fn from_scan(scans: Vec<(ScanFileTypeWithPath, ScanStat)>) -> IndexerResult<Self> {
-        Self::from_build(Self::from_scan_builder(scans))
+    pub fn from_scan(
+        scans: Vec<(ScanFileTypeWithPath, ScanStat)>,
+        post_stat: bool,
+    ) -> IndexerResult<Self> {
+        Self::from_build(Self::from_scan_builder(scans), post_stat)
     }
 
-    fn from_build(builder: CompressedPathBuilder) -> IndexerResult<Self> {
+    fn from_build(builder: CompressedPathBuilder, post_stat: bool) -> IndexerResult<Self> {
         let nodes_res = (0..builder.nodes.len())
             .into_par_iter()
-            .map(|i| CompNode::from_builder(&builder, FsNodeId::new_usize(i)))
+            .map(|i| CompNode::from_builder(&builder, FsNodeId::new_usize(i), post_stat))
             .collect::<Vec<_>>();
         let nodes = nodes_res.into_iter().try_collect()?;
 
@@ -376,6 +379,7 @@ impl CompNode {
     fn from_builder(
         compressed_builder: &CompressedPathBuilder,
         node_id: FsNodeId,
+        post_stat: bool,
         // debug_context: &mut PathBuf,
     ) -> IndexerResult<Self> {
         let CompNodeBuilder {
@@ -383,9 +387,9 @@ impl CompNode {
             name_comp_id,
             node_type,
             children_indexes,
+            children_comp_ids: _,
             delayed_symlink,
             stat,
-            children_comp_ids,
         } = compressed_builder.node_id(node_id);
         let mut symlink_type = None;
         // debug_context.push(&name);
@@ -487,10 +491,14 @@ impl CompNode {
 
         let stat = match stat.clone() {
             Some(v) => v,
-            None => {
+            None if post_stat => {
                 let path = compressed_builder.pathbuf_from_node_id(node_id);
                 warn!("post-filling stat for {}", path.display());
                 ScanStat::new(&path).xana_err(IndexerErrorKind::PostStatFailed)?
+            }
+            None => {
+                // no choice, let the user figure it out
+                ScanStat::dummy_value()
             }
         };
 
@@ -631,7 +639,6 @@ mod test {
     fn get_path() {
         log_init();
         let compressed = easy_compressed_builder();
-        for i in 0..compressed.nodes.len() {}
 
         assert_eq!(
             compressed.path_vec_from_node_id(FsNodeId::new(3)),
@@ -646,7 +653,7 @@ mod test {
     #[test]
     fn path() {
         let mut start = PathBuf::from("/a/b/c/d");
-        for i in 0..9 {
+        for _ in 0..9 {
             start.pop();
             // println!("{}", start.display());
             for v in start.iter() {
@@ -716,6 +723,6 @@ mod test {
     }
 
     fn easy_compressed() -> CompressedPaths {
-        CompressedPaths::from_build(easy_compressed_builder()).pretty_unwrap()
+        CompressedPaths::from_build(easy_compressed_builder(), false).pretty_unwrap()
     }
 }
