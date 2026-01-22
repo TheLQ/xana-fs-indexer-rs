@@ -494,7 +494,7 @@ impl CompNode {
             None if post_stat => {
                 let path = compressed_builder.pathbuf_from_node_id(node_id);
                 warn!("post-filling stat for {}", path.display());
-                ScanStat::new(&path).xana_err(IndexerErrorKind::PostStatFailed)?
+                ScanStat::new(&path).xe(IndexerErrorKind::PostStatFailed)?
             }
             None => {
                 // no choice, let the user figure it out
