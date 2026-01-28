@@ -8,8 +8,9 @@ mod id_types;
 mod log;
 
 pub use better_io::{
-    RecursiveStatResult, ScanFileType, ScanFileTypeWithPath, ScanStat, fast_chown_recursive,
-    read_dirs_recursive_stat_better, read_file_better,
+    ExistsResult, RecursiveStatResult, ScanFileType, ScanFileTypeWithPath, ScanStat,
+    fast_chown_recursive, paths_exists_better, read_dir_better, read_dirs_recursive_stat_better,
+    read_file_better, read_files_better,
 };
 pub use compressed_paths::{CompNodeType, CompressedPaths};
 pub use err::{IndexerError, IndexerErrorKind, IndexerResult};
